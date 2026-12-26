@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dance floor</title>
+<style>
+:root{color-scheme:dark;box-sizing:border-box;--bg:#170b2e;--ink:#f6efff;--line:#8d6fc4;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));background:rgba(23,11,46,0.75);backdrop-filter:blur(6px)}
+button,label.btn,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:9px 16px;cursor:pointer}
+button:focus-visible,label.btn:focus-within,select:focus-visible,input:focus-visible{outline:2px solid #ffd76a;outline-offset:2px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#msg{width:100%;text-align:center;margin:0}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Colourful tiled dance floor flashing to music"></canvas>
+<div id="bar">
+<p id="msg" role="status">Choose a sound.</p>
+<select id="playlist" aria-label="Playlist"></select>
+<button id="play-selected">Play song</button>
+<button id="next-track">Next</button>
+<label class="btn">Choose a song<input id="file" type="file" accept="audio/*"></label>
+<button id="mic">Use microphone</button>
+<button id="stop">Stop</button>
+<button id="mute" aria-pressed="false">Mute</button>
+<label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+</div>
+<script>
+// Replace USERNAME, REPO, branch, and path with each file's raw.githubusercontent.com URL.
+const PLAYLIST = [
+  {
+    title: '444 (Angel Signals)',
+    url: 'https://raw.githubusercontent.com/jbig26180-stack/Dance-floor-/main/444%20(Angel%20Signals)%20(1).mp3'
+  },
+  {
+    title: 'Meditation Timer Bell',
+    url: 'https://raw.githubusercontent.com/jbig26180-stack/Dance-floor-/main/meditation-timer-bell.mp3'
+  }
+];
+
+const cv = document.getElementById('c');
+const g = cv.getContext('2d');
+const msg = document.getElementById('msg');
+const playlistSelect = document.getElementById('playlist');
+const volInput = document.getElementById('vol');
+const muteBtn = document.getElementById('mute');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const hues = [45, 320, 190, 265, 0];
+let W, H, ac, an, masterGain, data, cleanup = null, rafId = null;
+let isMuted = false;
+let currentIndex = 0;
+
+const cols = 10;
+const rows = 6;
+let tiles = [];
+
+function renderPlaylist() {
+  playlistSelect.innerHTML = '';
+  PLAYLIST.forEach((track, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = track.title;
+    playlistSelect.appendChild(opt);
+  });
+  playlistSelect.value = String(currentIndex);
+}
+
+function initTiles() {
+  tiles = [];
+  for (let i = 0; i < cols * rows; i++) {
+    tiles.push({
+      hue: hues[Math.floor(Math.random() * hues.length)],
+      light: 12,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+function size() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth;
+  H = innerHeight;
+  cv.width = W * d;
+  cv.height = H * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', size);
+size();
+initTiles();
+renderPlaylist();
+
+function ensureAudio() {
+  if (!ac) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    ac = new AudioCtx();
+    an = ac.createAnalyser();
+    an.fftSize = 256;
+    an.smoothingTimeConstant = 0.78;
+    data = new Uint8Array(an.frequencyBinCount);
+
+    masterGain = ac.createGain();
+    masterGain.gain.value = isMuted ? 0 : parseFloat(volInput.value);
+    an.connect(masterGain);
+    masterGain.connect(ac.destination);
+  }
+  if (ac.state === 'suspended') ac.resume();
+}
+
+function drawFrame(bass = 0, avg = 0) {
+  g.clearRect(0, 0, W, H);
+  const pad = 6;
+  const barSpace = 90;
+  const usableH = Math.max(80, H - barSpace);
+  const tileW = W / cols;
+  const tileH = usableH / rows;
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const t = tiles[idx];
+      const wave = calm ? 0 : Math.sin(performance.now() * 0.003 + t.phase) * 4;
+      const boost = calm ? avg * 18 : (bass * 38 + avg * 20);
+      const targetLight = Math.min(72, Math.max(10, 14 + boost + wave));
+      t.light += (targetLight - t.light) * 0.25;
+
+      if (!calm && bass > 0.65 && Math.random() < 0.04) {
+        t.hue = hues[Math.floor(Math.random() * hues.length)];
+      }
+
+      g.fillStyle = `hsl(${t.hue} 85% ${t.light}%)`;
+      g.beginPath();
+      g.roundRect(
+        c * tileW + pad * 0.5,
+        r * tileH + pad * 0.5,
+        Math.max(4, tileW - pad),
+        Math.max(4, tileH - pad),
+        8
+      );
+      g.fill();
+    }
+  }
+}
+
+function startVisualLoop() {
+  if (rafId) cancelAnimationFrame(rafId);
+
+  function tick() {
+    let bass = 0;
+    let avg = 0;
+
+    if (an && data) {
+      an.getByteFrequencyData(data);
+      const lowCount = Math.max(1, Math.floor(data.length * 0.15));
+      let lowSum = 0;
+      let totalSum = 0;
+
+      for (let i = 0; i < data.length; i++) {
+        totalSum += data[i];
+        if (i < lowCount) lowSum += data[i];
+      }
+
+      bass = lowSum / (lowCount * 255);
+      avg = totalSum / (data.length * 255);
+    }
+
+    drawFrame(bass, avg);
+    rafId = requestAnimationFrame(tick);
+  }
+
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopAll() {
+  if (cleanup) {
+    cleanup();
+    cleanup = null;
+  }
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  msg.textContent = 'Stopped. Choose a sound.';
+  drawFrame(0, 0);
+}
+
+function attachMediaElement(audioEl, label, onEndedCallback = null) {
+  ensureAudio();
+  audioEl.crossOrigin = 'anonymous';
+  const source = ac.createMediaElementSource(audioEl);
+  source.connect(an);
+
+  audioEl.addEventListener('ended', () => {
+    if (onEndedCallback) {
+      onEndedCallback();
+    } else {
+      stopAll();
+      msg.textContent = `Finished "${label}". Choose a sound.`;
+    }
+  });
+
+  cleanup = () => {
+    audioEl.pause();
+    audioEl.removeAttribute('src');
+    audioEl.load();
+    try { source.disconnect(); } catch (_) {}
+  };
+
+  startVisualLoop();
+  return audioEl.play();
+}
+
+async function playTrackAtIndex(index) {
+  if (!PLAYLIST.length) {
+    msg.textContent = 'Your playlist is empty.';
+    return;
+  }
+
+  currentIndex = ((index % PLAYLIST.length) + PLAYLIST.length) % PLAYLIST.length;
+  playlistSelect.value = String(currentIndex);
+  const track = PLAYLIST[currentIndex];
+
+  if (!track.url || track.url.includes('USERNAME/REPO')) {
+    msg.textContent = `Add the raw GitHub URL for "${track.title}" in PLAYLIST first.`;
+    return;
+  }
+
+  stopAll();
+  msg.textContent = `Loading "${track.title}"...`;
+
+  const audio = new Audio(track.url);
+  try {
+    await attachMediaElement(audio, track.title, () => {
+      playTrackAtIndex(currentIndex + 1);
+    });
+    msg.textContent = `Playing "${track.title}".`;
+  } catch (err) {
+    stopAll();
+    msg.textContent = `Could not play "${track.title}". Check the raw URL and file format.`;
+    console.error(err);
+  }
+}
+
+document.getElementById('play-selected').addEventListener('click', () => {
+  playTrackAtIndex(Number(playlistSelect.value));
+});
+
+playlistSelect.addEventListener('change', () => {
+  playTrackAtIndex(Number(playlistSelect.value));
+});
+
+document.getElementById('next-track').addEventListener('click', () => {
+  playTrackAtIndex(currentIndex + 1);
+});
+
+document.getElementById('file').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+
+  stopAll();
+  msg.textContent = `Loading "${file.name}"...`;
+
+  const url = URL.createObjectURL(file);
+  const audio = new Audio(url);
+  try {
+    await attachMediaElement(audio, file.name);
+    msg.textContent = `Playing "${file.name}".`;
+  } catch (err) {
+    stopAll();
+    msg.textContent = 'Could not play that audio file.';
+    console.error(err);
+  } finally {
+    e.target.value = '';
+  }
+});
+
+document.getElementById('mic').addEventListener('click', async () => {
+  stopAll();
+  msg.textContent = 'Requesting microphone...';
+
+  try {
+    ensureAudio();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const micSource = ac.createMediaStreamSource(stream);
+    micSource.connect(an);
+
+    cleanup = () => {
+      stream.getTracks().forEach((track) => track.stop());
+      try { micSource.disconnect(); } catch (_) {}
+    };
+
+    msg.textContent = 'Listening to microphone.';
+    startVisualLoop();
+  } catch (err) {
+    stopAll();
+    msg.textContent = 'Microphone access was blocked or unavailable.';
+    console.error(err);
+  }
+});
+
+document.getElementById('stop').addEventListener('click', stopAll);
+
+muteBtn.addEventListener('click', () => {
+  isMuted = !isMuted;
+  muteBtn.setAttribute('aria-pressed', String(isMuted));
+  muteBtn.textContent = isMuted ? 'Unmute' : 'Mute';
+  if (masterGain && ac) {
+    masterGain.gain.setTargetAtTime(isMuted ? 0 : parseFloat(volInput.value), ac.currentTime, 0.015);
+  }
+});
+
+volInput.addEventListener('input', () => {
+  if (!isMuted && masterGain && ac) {
+    masterGain.gain.setTargetAtTime(parseFloat(volInput.value), ac.currentTime, 0.015);
+  }
+});
+
+drawFrame(0, 0);
+</script>
+</body>
+</html>
